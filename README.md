@@ -1,0 +1,1 @@
+A fix for a feature gap has been proposed upstream to NAudio. In anticipation of its acceptance, this folder contains a local build of those changes that Heresy can use until NAudio accepts and publishes the changes officially.

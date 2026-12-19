@@ -1,0 +1,627 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>NAudio.SoundFile</name>
+    </assembly>
+    <members>
+        <member name="T:NAudio.SoundFile.SafeSndFileHandle">
+            <summary>
+            Owns a libsndfile <c>SNDFILE*</c> handle. The runtime's critical
+            finalizer guarantees <see cref="M:NAudio.SoundFile.SafeSndFileHandle.ReleaseHandle"/> runs (closing the
+            file, which also flushes the encoder) even if a caller forgets to
+            dispose, so there is no hand-written finalizer in the assembly and no
+            native leak on the missed-dispose path.
+            </summary>
+            <remarks>
+            <c>[LibraryImport]</c> cannot marshal a <see cref="T:System.Runtime.InteropServices.SafeHandle"/>
+            (SYSLIB1051), so the raw <c>IntPtr</c> from
+            <see cref="M:System.Runtime.InteropServices.SafeHandle.DangerousGetHandle"/>
+            is passed to the P/Invokes. The owning reader/writer keeps a strong
+            reference for the file's lifetime, so no call is ever in flight across
+            the close.
+            </remarks>
+        </member>
+        <member name="T:NAudio.SoundFile.SndFileInterop">
+            <summary>
+            Source-generated P/Invoke surface for the <c>libsndfile</c> library.
+            </summary>
+            <remarks>
+            The runtime SONAME differs per OS (<c>libsndfile.so.1</c> on Linux,
+            <c>libsndfile.1.dylib</c> on macOS, <c>sndfile.dll</c> or
+            <c>libsndfile-1.dll</c> on Windows depending on how it was built). A
+            <see cref="T:System.Runtime.InteropServices.NativeLibrary"/> resolver maps the import name to whichever
+            of those is present so the library loads without the <c>-dev</c>
+            symlink and regardless of the Windows packaging variant.
+            </remarks>
+        </member>
+        <member name="T:NAudio.SoundFile.SfInfo">
+            <summary>
+            Mirror of libsndfile's <c>SF_INFO</c>. <c>sf_count_t</c> is a 64-bit
+            signed integer on every platform in libsndfile 1.x.
+            </summary>
+        </member>
+        <member name="T:NAudio.SoundFile.SfFormatInfo">
+            <summary>
+            Mirror of libsndfile's <c>SF_FORMAT_INFO</c> (used by the
+            <c>SFC_GET_FORMAT_*</c> capability queries).
+            </summary>
+        </member>
+        <member name="T:NAudio.SoundFile.SfVirtualIo">
+            <summary>
+            Mirror of libsndfile's <c>SF_VIRTUAL_IO</c> — five unmanaged callbacks
+            that let libsndfile read/write through an arbitrary backing store
+            (here a <see cref="T:System.IO.Stream"/>). Function pointers to static
+            <c>[UnmanagedCallersOnly]</c> methods keep this AOT-safe.
+            </summary>
+        </member>
+        <member name="T:NAudio.SoundFile.StreamVirtualIo">
+            <summary>
+            Adapts a <see cref="T:System.IO.Stream"/> to libsndfile's
+            <c>SF_VIRTUAL_IO</c> callback interface so files can be read from /
+            written to any stream, not just a path on disk.
+            </summary>
+            <remarks>
+            The callbacks are static <c>[UnmanagedCallersOnly]</c> methods (no
+            delegate marshalling) so the type stays AOT-safe. The managed
+            <see cref="T:System.IO.Stream"/> is reached through a <see cref="T:System.Runtime.InteropServices.GCHandle"/>
+            passed to libsndfile as <c>user_data</c>; that handle, and this
+            object, must outlive the <c>SNDFILE*</c> and are freed in
+            <see cref="M:NAudio.SoundFile.StreamVirtualIo.Dispose"/>. Exceptions never cross the native boundary —
+            a failing callback returns <c>-1</c>, which libsndfile surfaces as a
+            normal sndfile error.
+            </remarks>
+        </member>
+        <member name="P:NAudio.SoundFile.StreamVirtualIo.UserData">
+            <summary>The <c>user_data</c> pointer handed to <c>sf_open_virtual</c>.</summary>
+        </member>
+        <member name="P:NAudio.SoundFile.StreamVirtualIo.CanSeek">
+            <summary>Whether the backing stream can satisfy seek / length queries.</summary>
+        </member>
+        <member name="M:NAudio.SoundFile.StreamVirtualIo.CreateVtable">
+            <summary>The <c>SF_VIRTUAL_IO</c> table libsndfile copies at open time.</summary>
+        </member>
+        <member name="M:NAudio.SoundFile.StreamVirtualIo.ThrowIfFaulted">
+            <summary>
+            Rethrows the first exception a callback captured, if any. Called
+            by the reader/writer after each native operation so a stream
+            failure mid-decode is not silently mistaken for end-of-file.
+            </summary>
+        </member>
+        <member name="T:NAudio.SoundFile.SoundFileFormatInfo">
+            <summary>
+            One container format the installed libsndfile build can produce.
+            </summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileFormatInfo.RawFormat">
+            <summary>The libsndfile major-format bitfield value.</summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileFormatInfo.Name">
+            <summary>Human-readable name (e.g. <c>"WAV (Microsoft)"</c>).</summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileFormatInfo.Extension">
+            <summary>Typical file extension (e.g. <c>"wav"</c>), may be empty.</summary>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileFormatInfo.ToString">
+            <inheritdoc />
+        </member>
+        <member name="T:NAudio.SoundFile.SoundFileCapabilities">
+            <summary>
+            Queries which formats the system libsndfile was built with. FLAC,
+            Vorbis, Opus and MP3 are optional libsndfile build features, so a
+            given install may not support them — check before encoding.
+            </summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileCapabilities.LibraryVersion">
+            <summary>
+            The version string of the loaded libsndfile (e.g.
+            <c>"libsndfile-1.2.2"</c>) — useful for diagnostics, since codec
+            availability is build-dependent.
+            </summary>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileCapabilities.IsFormatSupported(NAudio.SoundFile.SoundFileMajorFormat,NAudio.SoundFile.SoundFileSubtype)">
+            <summary>
+            Whether the libsndfile build can write the given format/subtype
+            combination (uses <c>sf_format_check</c> at 48 kHz stereo).
+            </summary>
+            <param name="major">The container / codec.</param>
+            <param name="subtype">The sample encoding, or <see cref="F:NAudio.SoundFile.SoundFileSubtype.Default"/>.</param>
+            <returns><c>true</c> if the combination is supported.</returns>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileCapabilities.GetSupportedMajorFormats">
+            <summary>
+            Lists every major (container) format the installed libsndfile
+            build supports.
+            </summary>
+            <returns>The supported container formats.</returns>
+        </member>
+        <member name="T:NAudio.SoundFile.SoundFileException">
+            <summary>
+            Exception thrown when a <c>libsndfile</c> call fails.
+            </summary>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileException.#ctor(System.String,System.Int32)">
+            <summary>
+            Creates a new <see cref="T:NAudio.SoundFile.SoundFileException"/> with a message and
+            the libsndfile error code that produced it.
+            </summary>
+            <param name="message">The libsndfile error string.</param>
+            <param name="errorCode">The libsndfile error number, or 0 when not available.</param>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileException.#ctor(System.String,System.Int32,System.Exception)">
+            <summary>
+            Creates a new <see cref="T:NAudio.SoundFile.SoundFileException"/> wrapping an
+            underlying failure (e.g. a backing-stream I/O exception that
+            could not propagate through the native callback boundary).
+            </summary>
+            <param name="message">Description of the failure.</param>
+            <param name="errorCode">The libsndfile error number, or 0.</param>
+            <param name="innerException">The original exception.</param>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileException.#ctor(System.Int32,System.String,System.String)">
+            <summary>
+            Creates a new <see cref="T:NAudio.SoundFile.SoundFileException"/> from a message and
+            error code, prefixed with the name of the failing call.
+            </summary>
+            <param name="errorCode">The libsndfile error number, or 0 when not available.</param>
+            <param name="function">The libsndfile function that failed.</param>
+            <param name="message">The libsndfile error string.</param>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileException.ErrorCode">
+            <summary>
+            The raw libsndfile error number (<c>sf_error</c>), or 0 when not
+            available (for example when <c>sf_open</c> returned NULL).
+            </summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileException.Function">
+            <summary>
+            The libsndfile function that failed, or <c>null</c> when not supplied.
+            </summary>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileException.ThrowIfError(System.IntPtr,System.String)">
+            <summary>
+            Throws a <see cref="T:NAudio.SoundFile.SoundFileException"/> describing the last error
+            if <paramref name="sndfile"/> is in an error state.
+            </summary>
+            <param name="sndfile">An open <c>SNDFILE*</c> handle.</param>
+            <param name="function">The libsndfile function just called.</param>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileException.ThrowIfOpenFailed(System.IntPtr,System.String)">
+            <summary>
+            Throws a <see cref="T:NAudio.SoundFile.SoundFileException"/> when an open call
+            returned NULL, using libsndfile's last-error string.
+            </summary>
+            <param name="sndfile">The handle returned by an <c>sf_open*</c> call.</param>
+            <param name="function">The open function that was called.</param>
+        </member>
+        <member name="T:NAudio.SoundFile.SoundFileMajorFormat">
+            <summary>
+            The container / codec a <see cref="T:NAudio.SoundFile.SoundFileWriter"/> produces. This
+            is the discoverable, NAudio-idiomatic way to pick an output format;
+            power users who need a format libsndfile supports but this enum omits
+            can use the raw-<see cref="T:System.Int32"/> writer constructor instead.
+            </summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileMajorFormat.Wav">
+            <summary>Microsoft WAV (RIFF).</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileMajorFormat.Aiff">
+            <summary>Apple/SGI AIFF.</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileMajorFormat.Au">
+            <summary>Sun/NeXT AU.</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileMajorFormat.Caf">
+            <summary>Apple Core Audio Format.</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileMajorFormat.W64">
+            <summary>Sony Wave64.</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileMajorFormat.Raw">
+            <summary>Headerless raw PCM (defaults to 16-bit PCM if no subtype is set).</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileMajorFormat.Flac">
+            <summary>FLAC (requires libsndfile built with libFLAC).</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileMajorFormat.OggVorbis">
+            <summary>Ogg container with the Vorbis codec (requires libvorbis).</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileMajorFormat.Opus">
+            <summary>Ogg container with the Opus codec (libsndfile ≥ 1.0.29 + libopus).</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileMajorFormat.Mp3">
+            <summary>MPEG audio, Layer III (libsndfile ≥ 1.1.0).</summary>
+        </member>
+        <member name="T:NAudio.SoundFile.SoundFileSubtype">
+            <summary>
+            The sample encoding stored inside the file. <see cref="F:NAudio.SoundFile.SoundFileSubtype.Default"/> lets
+            the writer pick the natural subtype for the chosen
+            <see cref="T:NAudio.SoundFile.SoundFileMajorFormat"/> (e.g. Vorbis for Ogg/Vorbis,
+            16-bit PCM for WAV).
+            </summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileSubtype.Default">
+            <summary>Pick the natural subtype for the major format.</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileSubtype.PcmU8">
+            <summary>Unsigned 8-bit PCM.</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileSubtype.PcmS8">
+            <summary>Signed 8-bit PCM.</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileSubtype.Pcm16">
+            <summary>Signed 16-bit PCM.</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileSubtype.Pcm24">
+            <summary>Signed 24-bit PCM.</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileSubtype.Pcm32">
+            <summary>Signed 32-bit PCM.</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileSubtype.Float">
+            <summary>32-bit IEEE float.</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileSubtype.Double">
+            <summary>64-bit IEEE double.</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileSubtype.Vorbis">
+            <summary>Xiph Vorbis.</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileSubtype.Opus">
+            <summary>Xiph Opus.</summary>
+        </member>
+        <member name="F:NAudio.SoundFile.SoundFileSubtype.Mp3">
+            <summary>MPEG Layer III.</summary>
+        </member>
+        <member name="T:NAudio.SoundFile.SoundFileFormatMap">
+            <summary>
+            Maps the <see cref="T:NAudio.SoundFile.SoundFileMajorFormat"/> / <see cref="T:NAudio.SoundFile.SoundFileSubtype"/>
+            enums onto libsndfile's <c>SF_FORMAT_*</c> bitfield, and infers a major
+            format from a file extension.
+            </summary>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileFormatMap.BuildFormat(NAudio.SoundFile.SoundFileMajorFormat,NAudio.SoundFile.SoundFileSubtype)">
+            <summary>
+            Combines a major format and subtype into the libsndfile format
+            bitfield. <see cref="F:NAudio.SoundFile.SoundFileSubtype.Default"/> resolves to the
+            natural subtype for the major format.
+            </summary>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileFormatMap.IsOpus(System.Int32)">
+            <summary>Whether the subtype is Opus (rate-restricted by the codec).</summary>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileFormatMap.MajorNeedsSeekableStream(System.Int32)">
+            <summary>
+            Whether the container needs a seekable target to finalise (its
+            header is back-patched at close). FLAC/Ogg/MPEG and headerless RAW
+            stream fine to a forward-only target; WAV/AIFF/AU/CAF/W64 do not.
+            </summary>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileFormatMap.InferMajorFromExtension(System.String)">
+            <summary>
+            Infers a major format from a path's extension. Throws when the
+            extension is unknown so the caller can fall back to an explicit
+            <see cref="T:NAudio.SoundFile.SoundFileMajorFormat"/>.
+            </summary>
+        </member>
+        <member name="T:NAudio.SoundFile.SoundFileReader">
+            <summary>
+            Reads any audio file libsndfile can decode (WAV, AIFF, FLAC,
+            Ogg/Vorbis, Opus, MP3, …) as a repositionable <see cref="T:NAudio.Wave.WaveStream"/>.
+            Audio is exposed as 32-bit IEEE float, so the reader is also an
+            <see cref="T:NAudio.Wave.ISampleProvider"/> and feeds NAudio's float pipeline
+            without an extra conversion stage.
+            </summary>
+            <remarks>
+            Requires a system libsndfile. Which codecs are available depends on
+            how that build was configured — see <see cref="T:NAudio.SoundFile.SoundFileCapabilities"/>.
+            </remarks>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileReader.#ctor(System.String)">
+            <summary>
+            Opens an audio file by path.
+            </summary>
+            <param name="path">Path to the audio file.</param>
+            <exception cref="T:NAudio.SoundFile.SoundFileException">The file could not be opened or decoded.</exception>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileReader.#ctor(System.IO.Stream)">
+            <summary>
+            Opens an audio file from a stream. The stream is <em>not</em>
+            disposed by the reader (the caller owns it). For non-seekable
+            streams, formats that need random access to decode may fail.
+            </summary>
+            <param name="inputStream">A readable stream positioned at the start of the audio file.</param>
+            <exception cref="T:NAudio.SoundFile.SoundFileException">The stream could not be opened or decoded.</exception>
+            <exception cref="T:System.ArgumentException"><paramref name="inputStream"/> is not readable.</exception>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileReader.Tags">
+            <summary>
+            Embedded string metadata (title/artist/album/…), or empty fields
+            when the format/file carries none.
+            </summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileReader.WaveFormat">
+            <inheritdoc />
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileReader.Length">
+            <summary>
+            Length of the decoded audio in bytes (32-bit float samples), or 0
+            when the source is non-seekable and libsndfile cannot report the
+            frame count up front (some streamed Ogg/MP3). Check
+            <see cref="P:NAudio.SoundFile.SoundFileReader.CanSeek"/> before relying on this for streamed input.
+            </summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileReader.CanSeek">
+            <inheritdoc />
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileReader.Position">
+            <summary>
+            Position in the decoded float stream, in bytes. Setting requires a
+            seekable source.
+            </summary>
+            <exception cref="T:System.InvalidOperationException">The source is not seekable.</exception>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileReader.Read(System.Span{System.Byte})">
+            <inheritdoc />
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileReader.Read(System.Byte[],System.Int32,System.Int32)">
+            <inheritdoc />
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileReader.Read(System.Span{System.Single})">
+            <inheritdoc />
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileReader.Dispose(System.Boolean)">
+            <inheritdoc />
+        </member>
+        <member name="T:NAudio.SoundFile.SoundFileTags">
+            <summary>
+            String metadata stored in an audio file (libsndfile
+            <c>sf_get_string</c> / <c>sf_set_string</c>). Availability is
+            format-dependent — FLAC/Ogg/Opus carry Vorbis comments, WAV/AIFF a
+            limited LIST/INFO set; unsupported fields are simply <c>null</c> on
+            read and ignored on write.
+            </summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileTags.Title">
+            <summary>Track title.</summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileTags.Artist">
+            <summary>Performing artist.</summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileTags.Album">
+            <summary>Album / collection name.</summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileTags.Comment">
+            <summary>Free-form comment.</summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileTags.Date">
+            <summary>Recording / release date (format is codec-defined).</summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileTags.Genre">
+            <summary>Genre.</summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileTags.TrackNumber">
+            <summary>Track number.</summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileTags.Copyright">
+            <summary>Copyright.</summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileTags.Software">
+            <summary>Encoding software.</summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileTags.IsEmpty">
+            <summary><c>true</c> if every field is unset.</summary>
+        </member>
+        <member name="T:NAudio.SoundFile.SoundFileWriter">
+            <summary>
+            Encodes audio to any format libsndfile can write (WAV, AIFF, FLAC,
+            Ogg/Vorbis, Opus, MP3, …). Mirrors <c>WaveFileWriter</c>: it is a
+            <see cref="T:System.IO.Stream"/> you push source-format bytes into, with static
+            helpers that pump an entire <see cref="T:NAudio.Wave.IWaveProvider"/>.
+            </summary>
+            <remarks>
+            The input <see cref="P:NAudio.SoundFile.SoundFileWriter.WaveFormat"/> must be 16-bit PCM or 32-bit IEEE
+            float — the two container types NAudio pipelines naturally produce.
+            libsndfile transcodes that into the chosen output subtype (clipping
+            out-of-range float by default; see <see cref="P:NAudio.SoundFile.SoundFileWriterOptions.Clipping"/>).
+            Which codecs are available depends on the system libsndfile build —
+            see <see cref="T:NAudio.SoundFile.SoundFileCapabilities"/>.
+            </remarks>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileWriter.CreateSoundFile(System.String,NAudio.Wave.IWaveProvider)">
+            <summary>
+            Encodes an entire <see cref="T:NAudio.Wave.IWaveProvider"/> to a file, choosing
+            the format from the path's extension. The source must end (return
+            0 from Read) or the file grows indefinitely.
+            </summary>
+            <param name="path">Output path; extension selects the format.</param>
+            <param name="source">The audio to encode.</param>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileWriter.CreateSoundFile(System.String,NAudio.Wave.IWaveProvider,NAudio.SoundFile.SoundFileMajorFormat,NAudio.SoundFile.SoundFileWriterOptions)">
+            <summary>
+            Encodes an entire <see cref="T:NAudio.Wave.IWaveProvider"/> to a file in an
+            explicit format. The source must end (return 0 from Read).
+            </summary>
+            <param name="path">Output path.</param>
+            <param name="source">The audio to encode.</param>
+            <param name="major">The container / codec to produce.</param>
+            <param name="options">Encoder options, or <c>null</c> for defaults.</param>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileWriter.CreateSoundFile16(System.String,NAudio.Wave.ISampleProvider)">
+            <summary>
+            Encodes a 16-bit version of an <see cref="T:NAudio.Wave.ISampleProvider"/> to a
+            file, choosing the format from the path's extension.
+            </summary>
+            <param name="path">Output path; extension selects the format.</param>
+            <param name="source">The sample source.</param>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileWriter.WriteSoundFileToStream(System.IO.Stream,NAudio.Wave.IWaveProvider,NAudio.SoundFile.SoundFileMajorFormat,NAudio.SoundFile.SoundFileWriterOptions)">
+            <summary>
+            Encodes an entire <see cref="T:NAudio.Wave.IWaveProvider"/> to a stream. The
+            stream is left open; the source must end (return 0 from Read).
+            </summary>
+            <param name="outStream">Destination stream.</param>
+            <param name="source">The audio to encode.</param>
+            <param name="major">The container / codec to produce.</param>
+            <param name="options">Encoder options, or <c>null</c> for defaults.</param>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileWriter.#ctor(System.String,NAudio.Wave.WaveFormat)">
+            <summary>
+            Creates a writer to a file, choosing the format from the path's
+            extension (e.g. <c>.flac</c>, <c>.ogg</c>, <c>.opus</c>, <c>.wav</c>).
+            </summary>
+            <param name="path">Output path.</param>
+            <param name="sourceFormat">Format of the bytes you will write (16-bit PCM or 32-bit IEEE float).</param>
+            <exception cref="T:System.ArgumentException">The extension is unknown, or libsndfile rejects the format.</exception>
+            <exception cref="T:System.NotSupportedException"><paramref name="sourceFormat"/> is not 16-bit PCM or 32-bit float.</exception>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileWriter.#ctor(System.String,NAudio.Wave.WaveFormat,NAudio.SoundFile.SoundFileMajorFormat,NAudio.SoundFile.SoundFileWriterOptions)">
+            <summary>
+            Creates a writer to a file in an explicit format.
+            </summary>
+            <param name="path">Output path.</param>
+            <param name="sourceFormat">Format of the bytes you will write (16-bit PCM or 32-bit IEEE float).</param>
+            <param name="major">The container / codec to produce.</param>
+            <param name="options">Encoder options, or <c>null</c> for defaults.</param>
+            <exception cref="T:System.ArgumentException">libsndfile rejects the format/rate/channel combination.</exception>
+            <exception cref="T:System.NotSupportedException"><paramref name="sourceFormat"/> is not 16-bit PCM or 32-bit float.</exception>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileWriter.#ctor(System.IO.Stream,NAudio.Wave.WaveFormat,NAudio.SoundFile.SoundFileMajorFormat,NAudio.SoundFile.SoundFileWriterOptions)">
+            <summary>
+            Creates a writer to a stream in an explicit format. The stream is
+            <em>not</em> disposed by the writer (the caller owns it). Streamed
+            formats (FLAC/Ogg/Opus/MP3) work on non-seekable streams; WAV/AIFF
+            need a seekable stream to back-patch their header.
+            </summary>
+            <param name="outStream">Destination stream.</param>
+            <param name="sourceFormat">Format of the bytes you will write (16-bit PCM or 32-bit IEEE float).</param>
+            <param name="major">The container / codec to produce.</param>
+            <param name="options">Encoder options, or <c>null</c> for defaults.</param>
+            <exception cref="T:System.ArgumentException">The stream can't satisfy the format, or libsndfile rejects it.</exception>
+            <exception cref="T:System.NotSupportedException"><paramref name="sourceFormat"/> is not 16-bit PCM or 32-bit float.</exception>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileWriter.FromRawFormat(System.String,NAudio.Wave.WaveFormat,System.Int32,NAudio.SoundFile.SoundFileWriterOptions)">
+            <summary>
+            Creates a writer to a file using a raw libsndfile format bitfield.
+            Advanced escape hatch for formats this library's enums don't model.
+            </summary>
+            <param name="path">Output path.</param>
+            <param name="sourceFormat">Format of the bytes you will write (16-bit PCM or 32-bit IEEE float).</param>
+            <param name="rawFormat">A libsndfile <c>SF_FORMAT_*</c> bitfield (major | subtype).</param>
+            <param name="options">Encoder options, or <c>null</c> for defaults.</param>
+            <returns>A new writer.</returns>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileWriter.FromRawFormat(System.IO.Stream,NAudio.Wave.WaveFormat,System.Int32,NAudio.SoundFile.SoundFileWriterOptions)">
+            <summary>
+            Creates a writer to a stream using a raw libsndfile format
+            bitfield. Advanced escape hatch.
+            </summary>
+            <param name="outStream">Destination stream.</param>
+            <param name="sourceFormat">Format of the bytes you will write (16-bit PCM or 32-bit IEEE float).</param>
+            <param name="rawFormat">A libsndfile <c>SF_FORMAT_*</c> bitfield (major | subtype).</param>
+            <param name="options">Encoder options, or <c>null</c> for defaults.</param>
+            <returns>A new writer.</returns>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileWriter.WaveFormat">
+            <summary>The input format the writer was constructed with.</summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileWriter.CanRead">
+            <inheritdoc />
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileWriter.CanWrite">
+            <inheritdoc />
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileWriter.CanSeek">
+            <inheritdoc />
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileWriter.Length">
+            <summary>Number of source bytes accepted so far.</summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileWriter.Position">
+            <inheritdoc />
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileWriter.Read(System.Byte[],System.Int32,System.Int32)">
+            <inheritdoc />
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileWriter.Seek(System.Int64,System.IO.SeekOrigin)">
+            <inheritdoc />
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileWriter.SetLength(System.Int64)">
+            <inheritdoc />
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileWriter.Write(System.Byte[],System.Int32,System.Int32)">
+            <inheritdoc />
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileWriter.Write(System.ReadOnlySpan{System.Byte})">
+            <summary>
+            Appends source-format bytes. Sub-frame remainders are carried over
+            between calls, so callers may write arbitrary chunk sizes.
+            </summary>
+            <param name="buffer">Bytes in the constructor's input format.</param>
+            <exception cref="T:NAudio.SoundFile.SoundFileException">The encoder failed.</exception>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileWriter.WriteSamples(System.ReadOnlySpan{System.Single})">
+            <summary>
+            Writes 32-bit float samples (interleaved by channel). Works
+            regardless of the declared input format; libsndfile converts to
+            the output subtype. Sample count should be a multiple of the
+            channel count.
+            </summary>
+            <param name="samples">Interleaved float samples.</param>
+            <exception cref="T:NAudio.SoundFile.SoundFileException">The encoder failed.</exception>
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileWriter.Flush">
+            <inheritdoc />
+        </member>
+        <member name="M:NAudio.SoundFile.SoundFileWriter.Dispose(System.Boolean)">
+            <inheritdoc />
+        </member>
+        <member name="T:NAudio.SoundFile.SoundFileWriterOptions">
+            <summary>
+            Optional configuration for a <see cref="T:NAudio.SoundFile.SoundFileWriter"/>.
+            </summary>
+            <remarks>
+            Compression quality is deliberately not part of the format value:
+            libsndfile sets it <em>after</em> the file is opened via
+            <c>sf_command</c>, so it lives here rather than on
+            <see cref="T:NAudio.SoundFile.SoundFileSubtype"/>.
+            </remarks>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileWriterOptions.Subtype">
+            <summary>
+            The sample encoding stored in the file.
+            <see cref="F:NAudio.SoundFile.SoundFileSubtype.Default"/> (the default) lets the
+            writer pick the natural subtype for the major format.
+            </summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileWriterOptions.VbrQuality">
+            <summary>
+            VBR encoding quality for Vorbis/Opus, from 0.0 (smallest) to 1.0
+            (best). When <c>null</c> the codec default is used. Applied via
+            <c>SFC_SET_VBR_ENCODING_QUALITY</c> after the file is opened.
+            </summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileWriterOptions.CompressionLevel">
+            <summary>
+            Compression level for FLAC, from 0.0 (fastest) to 1.0 (smallest).
+            When <c>null</c> the codec default is used. Applied via
+            <c>SFC_SET_COMPRESSION_LEVEL</c> after the file is opened.
+            </summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileWriterOptions.Clipping">
+            <summary>
+            Clip out-of-range samples when converting float input to an
+            integer subtype (e.g. PCM 16/24). <c>true</c> by default — without
+            it, libsndfile <em>wraps</em> a sample above 1.0 into loud
+            distortion. Turn off only if you have a specific reason.
+            </summary>
+        </member>
+        <member name="P:NAudio.SoundFile.SoundFileWriterOptions.Tags">
+            <summary>
+            Metadata (title/artist/album/…) to embed. Written before the
+            first audio frame. Codec support varies (Vorbis comments for
+            FLAC/Ogg/Opus, a limited LIST/INFO set for WAV/AIFF); unsupported
+            fields are silently ignored. <c>null</c> writes no tags.
+            </summary>
+        </member>
+    </members>
+</doc>
